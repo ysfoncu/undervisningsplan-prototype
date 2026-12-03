@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { fill, L } from "../labels";
 import { missingForShare, useStore } from "../store";
 import type { Access, Plan, Role, User } from "../types";
-import { Person, When } from "./ui";
+import { Icon, Person, When } from "./ui";
 
 const ACCESS: Access[] = ["leser", "redaktor", "observator"];
+/** Most search results shown at once; typing more narrows the list. */
+const MAX_HITS = 8;
 
 /** Suggested access when inviting: supervisors observe, fellow students edit. */
 function suggestedAccess(u: User): Access {
@@ -12,9 +14,10 @@ function suggestedAccess(u: User): Access {
 }
 
 /**
- * Sharing: one search field, then "Har tilgang" (owner + invited, each with an
- * access menu) and "Inviter fra <group>" (each person with a pre-set access
- * menu and an Inviter button). Who → what → invite, in one row. Only the
+ * Sharing: a search field (results appear as you type, each with an access
+ * menu; choosing an access invites the person at once), then "Har tilgang"
+ * (owner + invited, each with an access menu and a remove button). Groups can
+ * have 100+ members, so nobody is listed before the owner searches. Only the
  * owner's practice group can be invited (F14.3); every row has a text status
  * (F15.2) and labelled controls.
  */
@@ -23,19 +26,21 @@ export function People({ plan, editable }: { plan: Plan; editable: boolean }) {
   const [name, setName] = useState("");
   const untitled = missingForShare(plan).title;
   const [q, setQ] = useState("");
-  // Access chosen for people not yet invited; nothing is pre-selected.
-  const [pending, setPending] = useState<Record<string, Access>>({});
   const { showToast } = useStore();
 
-  const candidates = useMemo(() => {
-    const taken = new Set([plan.ownerId, ...plan.participants.map((p) => p.userId)]);
+  // Search results: group members whose name matches. Nothing is listed until
+  // the owner types, since a practice group can have 100+ members.
+  const term = q.trim().toLowerCase();
+  const hits = useMemo(() => {
+    if (!term) return [];
     const order: Role[] = ["veileder", "medstudent", "student"];
     return state.group.memberIds
-      .filter((id) => !taken.has(id))
+      .filter((id) => id !== plan.ownerId)
       .map(user)
-      .filter((u) => u.name.toLowerCase().includes(q.trim().toLowerCase()))
+      .filter((u) => u.name.toLowerCase().includes(term))
       .sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role) || a.name.localeCompare(b.name, "nb"));
-  }, [state.group.memberIds, plan, q, user]);
+  }, [state.group.memberIds, plan.ownerId, term, user]);
+  const shown = hits.slice(0, MAX_HITS);
 
   const statusText = (userId: string, seenAt: string | null) => {
     const obs = plan.observations.find((o) => o.observerId === userId);
@@ -73,8 +78,6 @@ export function People({ plan, editable }: { plan: Plan; editable: boolean }) {
     </form>
   );
 
-  const match = (u: User) => u.name.toLowerCase().includes(q.trim().toLowerCase());
-  const invited = plan.participants.filter((p) => match(user(p.userId)));
 
   // Read-only view (not the owner, or the plan is completed): who has which access.
   if (!editable)
@@ -107,18 +110,50 @@ export function People({ plan, editable }: { plan: Plan; editable: boolean }) {
           </label>
           <input id="invite-q" className="share-search" type="search" autoFocus placeholder={fill(L.shareSearch, { group: state.group.name })} value={q} onChange={(e) => setQ(e.target.value)} />
 
+          {term && (
+            <div className="share-hits" role="region" aria-label={L.shareHits}>
+              {hits.length === 0 ? (
+                <p className="muted small">{fill(L.noMatch, { group: state.group.name })}</p>
+              ) : (
+                <ul className="share-list">
+                  {shown.map((u) => {
+                    const has = plan.participants.some((p) => p.userId === u.id);
+                    return (
+                      <li key={u.id} className="share-row">
+                        <Person user={u} />
+                        {has ? (
+                          <span className="muted small">{L.shareAlready}</span>
+                        ) : (
+                          // Choosing an access invites the person right away; they move to "Har tilgang".
+                          <AccessMenu
+                            suggested={suggestedAccess(u)}
+                            label={fill(L.accessLabel, { name: u.name })}
+                            onChange={(a) => {
+                              invite(plan.id, u.id, a);
+                              setQ("");
+                              showToast(fill(L.shareInvited, { name: u.name, access: L.access[a] }));
+                            }}
+                          />
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {hits.length > shown.length && <p className="muted small">{fill(L.shareMoreHits, { n: shown.length, total: hits.length })}</p>}
+            </div>
+          )}
+
           <section aria-labelledby="share-has">
             <h3 id="share-has" className="people-h">
               {L.shareHasAccess} <span className="muted">· {plan.participants.length + 1}</span>
             </h3>
             <ul className="share-list">
-              {match(user(plan.ownerId)) && (
-                <li className="share-row">
-                  <Person user={user(plan.ownerId)} sub={L.ownerYou} />
-                  <span className="share-owner">{L.owner}</span>
-                </li>
-              )}
-              {invited.map((p) => {
+              <li className="share-row">
+                <Person user={user(plan.ownerId)} sub={L.ownerYou} />
+                <span className="share-owner">{L.owner}</span>
+              </li>
+              {plan.participants.map((p) => {
                 const u = user(p.userId);
                 return (
                   <li key={p.userId} className="share-row">
@@ -130,55 +165,22 @@ export function People({ plan, editable }: { plan: Plan; editable: boolean }) {
                         setAccess(plan.id, u.id, a);
                         showToast(fill(L.shareChanged, { name: u.name, access: L.access[a] }));
                       }}
-                      onRemove={() => {
+                    />
+                    <button
+                      className="icon-btn share-remove"
+                      aria-label={`${L.shareRemove}: ${u.name}`}
+                      title={L.shareRemove}
+                      onClick={() => {
                         removeParticipant(plan.id, u.id);
                         showToast(fill(L.shareRemoved, { name: u.name }));
                       }}
-                    />
+                    >
+                      <Icon name="close" size={18} />
+                    </button>
                   </li>
                 );
               })}
             </ul>
-          </section>
-
-          <section aria-labelledby="share-invite">
-            <h3 id="share-invite" className="people-h">
-              {fill(L.shareInviteFrom, { group: state.group.name })}
-            </h3>
-            {candidates.length === 0 ? (
-              <p className="muted small">{fill(q.trim() ? L.noMatch : L.allInvited, { group: state.group.name })}</p>
-            ) : (
-              <ul className="share-list">
-                {candidates.map((u) => {
-                  const a: Access | undefined = pending[u.id];
-                  return (
-                    <li key={u.id} className="share-row">
-                      <Person user={u} />
-                      <AccessMenu
-                        value={a}
-                        suggested={suggestedAccess(u)}
-                        label={fill(L.accessLabel, { name: u.name })}
-                        onChange={(x) => setPending({ ...pending, [u.id]: x })}
-                      />
-                      <button
-                        className="btn btn-primary btn-sm share-invite-btn"
-                        disabled={!a}
-                        title={a ? undefined : L.sharePickFirst}
-                        aria-label={a ? fill(L.shareInviteAs, { name: u.name, access: L.access[a] }) : `${L.shareInvite} ${u.name}: ${L.sharePickFirst}`}
-                        onClick={() => {
-                          if (!a) return;
-                          invite(plan.id, u.id, a);
-                          setQ("");
-                          showToast(fill(L.shareInvited, { name: u.name, access: L.access[a] }));
-                        }}
-                      >
-                        {L.shareInvite}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
           </section>
           <AccessRights open={false} />
         </>
@@ -189,9 +191,9 @@ export function People({ plan, editable }: { plan: Plan; editable: boolean }) {
 
 /**
  * Access dropdown: shows the current level; the menu lists each level with
- * what it allows, and (for invited people) "Fjern tilgang".
+ * what it allows. Removing access is a separate button next to the menu.
  */
-function AccessMenu({ value, onChange, onRemove, label, suggested }: { value?: Access; onChange: (a: Access) => void; onRemove?: () => void; label: string; suggested?: Access }) {
+function AccessMenu({ value, onChange, label, suggested }: { value?: Access; onChange: (a: Access) => void; label: string; suggested?: Access }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ right: number; top?: number; bottom?: number } | null>(null);
   const box = useRef<HTMLSpanElement>(null);
@@ -256,19 +258,6 @@ function AccessMenu({ value, onChange, onRemove, label, suggested }: { value?: A
               </span>
             </button>
           ))}
-          {onRemove && (
-            <button
-              role="menuitem"
-              className="access-opt access-remove"
-              onClick={() => {
-                setOpen(false);
-                onRemove();
-              }}
-            >
-              <span className="access-check" aria-hidden="true" />
-              <span>{L.shareRemove}</span>
-            </button>
-          )}
         </div>
       )}
     </span>
