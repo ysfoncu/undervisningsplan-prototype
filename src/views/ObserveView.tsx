@@ -828,7 +828,8 @@ function SummaryCard({ plan }: { plan: Plan }) {
   const [feedback, setFeedback] = useState(s?.feedback ?? "");
   const [next, setNext] = useState(s?.nextSteps ?? "");
   const [editing, setEditing] = useState(!s?.sharedAt);
-  const [finalNote, setFinalNote] = useState("");
+  // After a reopen, start from the previous closing comment.
+  const [finalNote, setFinalNote] = useState(plan.finalNote?.text ?? "");
 
   if (editable && editing) {
     return (

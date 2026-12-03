@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fill, L } from "../labels";
 import { missingForShare, useStore } from "../store";
 import type { Access, Plan, Role, User } from "../types";
 import { Icon, Person, When } from "./ui";
 
 const ACCESS: Access[] = ["leser", "redaktor", "observator"];
-/** Most search results shown at once; typing more narrows the list. */
-const MAX_HITS = 8;
+/** Most people shown in the search list at once; typing narrows it. */
+const MAX_HITS = 50;
 
 /** Suggested access when inviting: supervisors observe, fellow students edit. */
 function suggestedAccess(u: User): Access {
@@ -14,10 +14,10 @@ function suggestedAccess(u: User): Access {
 }
 
 /**
- * Sharing: a search field (results appear as you type, each with an access
- * menu; choosing an access invites the person at once), then "Har tilgang"
- * (owner + invited, each with an access menu and a remove button). Groups can
- * have 100+ members, so nobody is listed before the owner searches. Only the
+ * Sharing: a search field that opens a list of group members when clicked
+ * (filtered as you type; each row has Leser / Redaktør / Observatør buttons,
+ * the suggested one marked, and picking one invites the person), then "Har tilgang" (owner + invited, each with an access menu and
+ * a remove button). Only the
  * owner's practice group can be invited (F14.3); every row has a text status
  * (F15.2) and labelled controls.
  */
@@ -28,19 +28,60 @@ export function People({ plan, editable }: { plan: Plan; editable: boolean }) {
   const [q, setQ] = useState("");
   const { showToast } = useStore();
 
-  // Search results: group members whose name matches. Nothing is listed until
-  // the owner types, since a practice group can have 100+ members.
+  // Search list: group members not yet in the plan, filtered by the typed
+  // name. Opens when the field is clicked; groups can have 100+ members, so
+  // the list scrolls and shows at most MAX_HITS rows.
   const term = q.trim().toLowerCase();
   const hits = useMemo(() => {
-    if (!term) return [];
+    const taken = new Set([plan.ownerId, ...plan.participants.map((p) => p.userId)]);
     const order: Role[] = ["veileder", "medstudent", "student"];
     return state.group.memberIds
-      .filter((id) => id !== plan.ownerId)
+      .filter((id) => !taken.has(id))
       .map(user)
       .filter((u) => u.name.toLowerCase().includes(term))
       .sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role) || a.name.localeCompare(b.name, "nb"));
-  }, [state.group.memberIds, plan.ownerId, term, user]);
+  }, [state.group.memberIds, plan, term, user]);
   const shown = hits.slice(0, MAX_HITS);
+  const [listOpen, setListOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  // Access highlighted in the active row (Left/Right to change); starts at the suggested one.
+  const [activeAccess, setActiveAccess] = useState<Access | null>(null);
+  const combo = useRef<HTMLDivElement>(null);
+  useEffect(() => setActive(0), [term, listOpen]);
+  useEffect(() => setActiveAccess(null), [active, term]);
+  useEffect(() => {
+    if (!listOpen) return;
+    const onDown = (e: MouseEvent) => !combo.current?.contains(e.target as Node) && setListOpen(false);
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [listOpen]);
+  useEffect(() => {
+    combo.current?.querySelector(".share-opt.is-active")?.scrollIntoView({ block: "nearest" });
+  }, [active, listOpen]);
+  // Fixed position under the field, so the scrolling dialog does not clip the list.
+  const [dropPos, setDropPos] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!listOpen) return;
+    const place = () => {
+      const r = combo.current?.querySelector("input")?.getBoundingClientRect();
+      if (r) setDropPos({ left: r.left, top: r.bottom + 4, width: r.width, maxHeight: Math.max(160, Math.min(320, window.innerHeight - r.bottom - 16)) });
+    };
+    place();
+    window.addEventListener("resize", place);
+    document.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      document.removeEventListener("scroll", place, true);
+    };
+  }, [listOpen]);
+
+  // Picking an access in a person's row invites them; it can be changed under "Har tilgang".
+  const pick = (u: User, a: Access) => {
+    invite(plan.id, u.id, a);
+    setQ("");
+    setListOpen(false);
+    showToast(fill(L.shareInvited, { name: u.name, access: L.access[a] }));
+  };
 
   const statusText = (userId: string, seenAt: string | null) => {
     const obs = plan.observations.find((o) => o.observerId === userId);
@@ -108,41 +149,97 @@ export function People({ plan, editable }: { plan: Plan; editable: boolean }) {
           <label className="sr-only" htmlFor="invite-q">
             {fill(L.shareSearch, { group: state.group.name })}
           </label>
-          <input id="invite-q" className="share-search" type="search" autoFocus placeholder={fill(L.shareSearch, { group: state.group.name })} value={q} onChange={(e) => setQ(e.target.value)} />
-
-          {term && (
-            <div className="share-hits" role="region" aria-label={L.shareHits}>
-              {hits.length === 0 ? (
-                <p className="muted small">{fill(L.noMatch, { group: state.group.name })}</p>
-              ) : (
-                <ul className="share-list">
-                  {shown.map((u) => {
-                    const has = plan.participants.some((p) => p.userId === u.id);
-                    return (
-                      <li key={u.id} className="share-row">
+          <div className="share-combo" ref={combo}>
+            <svg className="share-combo-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
+            <input
+              id="invite-q"
+              className="share-search"
+              type="text"
+              role="combobox"
+              aria-expanded={listOpen}
+              aria-controls="invite-list"
+              aria-autocomplete="list"
+              aria-activedescendant={listOpen && shown[active] ? `opt-${shown[active].id}` : undefined}
+              autoComplete="off"
+              autoFocus
+              placeholder={fill(L.shareSearch, { group: state.group.name })}
+              value={q}
+              onClick={() => setListOpen(true)}
+              onChange={(e) => {
+                setQ(e.target.value);
+                setListOpen(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  if (!listOpen) setListOpen(true);
+                  else setActive((i) => Math.min(i + 1, shown.length - 1));
+                } else if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setActive((i) => Math.max(i - 1, 0));
+                } else if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && listOpen && shown[active]) {
+                  e.preventDefault();
+                  const cur = ACCESS.indexOf(activeAccess ?? suggestedAccess(shown[active]));
+                  setActiveAccess(ACCESS[(cur + (e.key === "ArrowRight" ? 1 : ACCESS.length - 1)) % ACCESS.length]);
+                } else if (e.key === "Enter" && listOpen && shown[active]) {
+                  e.preventDefault();
+                  pick(shown[active], activeAccess ?? suggestedAccess(shown[active]));
+                } else if (e.key === "Escape" && listOpen) {
+                  e.stopPropagation();
+                  setListOpen(false);
+                }
+              }}
+            />
+            {listOpen && dropPos && (
+              <div className="share-drop" style={dropPos}>
+                {shown.length === 0 ? (
+                  <p className="share-drop-empty">{fill(term ? L.noMatch : L.allInvited, { group: state.group.name })}</p>
+                ) : (
+                  <>
+                  <p className="share-drop-legend" aria-hidden="true">{L.shareLegend}</p>
+                  <ul id="invite-list" role="listbox" aria-label={L.shareHits}>
+                    {shown.map((u, i) => (
+                      <li
+                        key={u.id}
+                        id={`opt-${u.id}`}
+                        role="option"
+                        aria-selected={i === active}
+                        className={`share-opt ${i === active ? "is-active" : ""}`}
+                        onMouseEnter={() => setActive(i)}
+                        onMouseDown={(e) => e.preventDefault()}
+                      >
                         <Person user={u} />
-                        {has ? (
-                          <span className="muted small">{L.shareAlready}</span>
-                        ) : (
-                          // Choosing an access invites the person right away; they move to "Har tilgang".
-                          <AccessMenu
-                            suggested={suggestedAccess(u)}
-                            label={fill(L.accessLabel, { name: u.name })}
-                            onChange={(a) => {
-                              invite(plan.id, u.id, a);
-                              setQ("");
-                              showToast(fill(L.shareInvited, { name: u.name, access: L.access[a] }));
-                            }}
-                          />
-                        )}
+                        <span className="share-opt-roles" role="group" aria-label={fill(L.accessLabel, { name: u.name })}>
+                          {ACCESS.map((a) => {
+                            const rec = a === suggestedAccess(u);
+                            const hot = i === active && a === (activeAccess ?? suggestedAccess(u));
+                            return (
+                              <button
+                                key={a}
+                                type="button"
+                                tabIndex={-1}
+                                className={`share-role ${rec ? "is-rec" : ""} ${hot ? "is-hot" : ""}`}
+                                title={`${L.accessHint[a]}${rec ? ` (${L.shareSuggested})` : ""}`}
+                                aria-label={fill(L.shareAddAs, { access: L.access[a] }) + `: ${u.name}${rec ? `, ${L.shareSuggested.toLowerCase()}` : ""}`}
+                                onClick={() => pick(u, a)}
+                              >
+                                {L.access[a]}
+                              </button>
+                            );
+                          })}
+                        </span>
                       </li>
-                    );
-                  })}
-                </ul>
-              )}
-              {hits.length > shown.length && <p className="muted small">{fill(L.shareMoreHits, { n: shown.length, total: hits.length })}</p>}
-            </div>
-          )}
+                    ))}
+                  </ul>
+                  </>
+                )}
+                {hits.length > shown.length && <p className="share-drop-more">{fill(L.shareMoreHits, { n: shown.length, total: hits.length })}</p>}
+              </div>
+            )}
+          </div>
 
           <section aria-labelledby="share-has">
             <h3 id="share-has" className="people-h">

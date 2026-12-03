@@ -14,7 +14,8 @@ import { KIND_ICON, KINDS, NoteItem } from "./ObserveView";
  * Printable (browser print → PDF).
  */
 export function CompletedView({ plan }: { plan: Plan }) {
-  const { me, user, showToast } = useStore();
+  const { me, user, showToast, reopenPlan } = useStore();
+  const isOwner = plan.ownerId === me.id;
   const annotations = useAnnotations(plan.id);
   const owner = user(plan.ownerId);
   const observations = plan.observations.filter((o) => o.endedAt);
@@ -29,9 +30,23 @@ export function CompletedView({ plan }: { plan: Plan }) {
       <header className="report-head">
         <div className="row between wrap">
           <p className="report-eyebrow">✓ {L.report.eyebrow}</p>
-          <button className="btn no-print" onClick={() => window.print()}>
-            ⎙ {L.report.print}
-          </button>
+          <div className="row no-print">
+            {isOwner && (
+              <button
+                className="btn"
+                title={L.reopenHint}
+                onClick={() => {
+                  reopenPlan(plan.id);
+                  showToast(L.reopenToast);
+                }}
+              >
+                ↺ {L.reopen}
+              </button>
+            )}
+            <button className="btn" onClick={() => window.print()}>
+              ⎙ {L.report.print}
+            </button>
+          </div>
         </div>
         <h2 id="report-title">{c.title || L.untitled}</h2>
         <dl className="report-facts">

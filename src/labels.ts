@@ -253,8 +253,10 @@ export const L = {
   noOneInvited: "Ingen er invitert ennå.",
   noMatch: "Ingen treff i {group}.",
   shareHits: "Søkeresultater",
-  shareAlready: "Har allerede tilgang",
-  shareMoreHits: "Viser {n} av {total} treff. Skriv mer av navnet for å finne riktig person.",
+  shareAddAs: "Legg til som {access}",
+  shareLegend: "Velg tilgang for å legge til personen. ★ = anbefalt",
+  allInvited: "Alle i {group} har allerede tilgang.",
+  shareMoreHits: "Viser {n} av {total}. Skriv navnet for å finne riktig person.",
   pInvited: "Invitert, har ikke åpnet planen",
   pSeen: "Har åpnet planen {when}",
   pObserving: "Observerer nå",
@@ -386,6 +388,9 @@ export const L = {
   summaryBy: "Fra {name} {when}",
   markDone: "Marker som fullført",
   markDoneToast: "Planen er fullført og låst.",
+  reopen: "Gjenåpne planen",
+  reopenHint: "Gjør planen redigerbar igjen. Du kan markere den som fullført på nytt etterpå.",
+  reopenToast: "Planen er gjenåpnet. Du og de du har delt med kan endre den igjen.",
   doneBanner: "Fullført {when}. Planen er låst og viser hele historikken.",
 
   // History
@@ -405,6 +410,7 @@ export const L = {
   hNoteDeleted: "{name} slettet notatet ved {t}",
   hSummary: "Tilbakemelding delt",
   hDone: "Fullført",
+  hReopened: "Gjenåpnet planen",
 } as const;
 
 export function fill(s: string, vars: Record<string, string | number>): string {

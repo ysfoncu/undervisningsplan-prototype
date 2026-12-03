@@ -146,6 +146,8 @@ interface Store {
   saveSummary: (planId: string, feedback: string, nextSteps: string, share: boolean) => void;
   /** Optional closing comment from the student, shown in the report. */
   markDone: (planId: string, finalNote?: string) => void;
+  /** Owner only: undo "completed" so the plan can be changed again. */
+  reopenPlan: (planId: string) => void;
   /** Anyone in the plan, on notes of ended observations, until completed. */
   toggleReaction: (planId: string, noteId: string, emoji: string) => void;
   addNoteReply: (planId: string, noteId: string, text: string) => void;
@@ -403,6 +405,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         upd(planId, (p) =>
           logged({ ...p, phase: "done", doneAt: nowIso(), finalNote: finalNote?.trim() ? { text: finalNote.trim(), at: nowIso() } : null }, L.hDone),
         ),
+      reopenPlan: (planId) =>
+        upd(planId, (p) => (p.phase === "done" && p.ownerId === me.id ? logged({ ...p, phase: "observe", doneAt: null }, L.hReopened) : p)),
       toggleReaction: (planId, noteId, emoji) =>
         upd(planId, (p) =>
           canReactOn(p, me.id)
