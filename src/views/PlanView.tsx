@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { fmtDateTime } from "../format";
 import { fill, L } from "../labels";
-import { accessOf, statusOf, useStore } from "../store";
+import { accessOf, canObserveAs, statusOf, useStore } from "../store";
 import type { Annotation, Plan } from "../types";
 import { Feed, type AnnActions, type FeedFocus } from "../components/Feed";
 import { PlanEditor, type PlanEditorHandle } from "../components/PlanEditor";
@@ -23,6 +23,25 @@ export function PlanView({ planId, back }: { planId: string; back: () => void })
   const access = plan ? accessOf(plan, me.id) : null;
   const [tab, setTab] = useState<Tab>(() => (plan && plan.phase !== "plan" ? "observe" : "plan"));
   const [overlay, setOverlay] = useState<"share" | "history" | "delete" | null>(null);
+  // While my own observation runs, the page is a clean observation screen.
+  // When it ends, come back to the normal page on the Observasjon tab.
+  // The joint observation includes the owner and every observer.
+  const liveNow = !!plan && plan.observations.some((o) => !o.endedAt) && canObserveAs(access);
+  // "returning" plays the fade-in of the normal page right after an observation ends.
+  const [returning, setReturning] = useState(false);
+  const wasLive = useRef(liveNow);
+  useEffect(() => {
+    if (liveNow) {
+      setTab("observe");
+      setOverlay(null);
+    } else if (wasLive.current) {
+      setReturning(true);
+      const t = window.setTimeout(() => setReturning(false), 500);
+      wasLive.current = liveNow;
+      return () => window.clearTimeout(t);
+    }
+    wasLive.current = liveNow;
+  }, [liveNow]);
 
   useEffect(() => {
     if (plan && access && access !== "owner") markSeen(plan.id);
@@ -53,12 +72,18 @@ export function PlanView({ planId, back }: { planId: string; back: () => void })
 
   const status = statusOf(plan);
   const next = nextAction(plan, me, state.users);
-  const myLive = plan.observations.find((o) => o.observerId === me.id && !o.endedAt);
-  const visibleNotes = myLive ? myLive.notes.length : plan.observations.filter((o) => o.endedAt).reduce((n, o) => n + o.notes.length, 0);
+  const visibleNotes = plan.observations.filter((o) => o.endedAt).reduce((n, o) => n + o.notes.length, 0);
   const annCount = plan.openCount + plan.comments.length;
 
+  if (liveNow)
+    return (
+      <div className="page page-wide page-focus">
+        <ObserveTab plan={plan} />
+      </div>
+    );
+
   return (
-    <div className="page page-wide">
+    <div className={`page page-wide ${returning ? "page-return" : ""}`}>
       <div className="plan-head">
         <div className="plan-head-left">
           <button className="link-btn" onClick={back}>
@@ -223,7 +248,8 @@ function PlanTab({ plan }: { plan: Plan }) {
   };
 
   return (
-    <div className="two-col">
+    // Until a template is chosen there is nothing to mark or comment on: no side panel.
+    <div className={plan.templatePending ? "one-col" : "two-col"}>
       <div className="col-main">
         <section className="card plan-doc" aria-labelledby={plan.templatePending ? undefined : "sec-plan"} aria-label={plan.templatePending ? L.secPlan : undefined}>
           {/* Until a template is chosen there is no document yet: no heading or save note. */}
@@ -266,6 +292,7 @@ function PlanTab({ plan }: { plan: Plan }) {
           )}
         </section>
       </div>
+      {!plan.templatePending && (
       <aside className="col-side">
         <Feed
           plan={plan}
@@ -281,6 +308,7 @@ function PlanTab({ plan }: { plan: Plan }) {
           actions={actions}
         />
       </aside>
+      )}
     </div>
   );
 }

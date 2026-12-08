@@ -1,6 +1,6 @@
 import { fmtDateTime, fmtLesson } from "../format";
 import { fill, L } from "../labels";
-import { canSeeMedia, useStore } from "../store";
+import { canSeeMedia, sharedSummaries, useStore } from "../store";
 import type { Plan } from "../types";
 import { PlanEditor } from "../components/PlanEditor";
 import { useAnnotations } from "../collab";
@@ -18,11 +18,11 @@ export function CompletedView({ plan }: { plan: Plan }) {
   const isOwner = plan.ownerId === me.id;
   const annotations = useAnnotations(plan.id);
   const owner = user(plan.ownerId);
-  const observations = plan.observations.filter((o) => o.endedAt);
+  const observations = plan.observations.filter((o) => o.endedAt && o.notes.length > 0);
   const notes = observations
     .flatMap((o) => o.notes.map((n) => ({ ...n, author: user(o.observerId).name })))
     .sort((a, b) => a.offsetSec - b.offsetSec);
-  const s = plan.summary?.sharedAt ? plan.summary : null;
+  const shared = sharedSummaries(plan);
   const c = plan.info;
 
   return (
@@ -91,29 +91,31 @@ export function CompletedView({ plan }: { plan: Plan }) {
         <h3 id="r-feedback">
           <span className="report-num">2</span> {L.report.feedback}
         </h3>
-        {s ? (
-          <>
-            <p className="report-text">{s.feedback}</p>
-            {s.nextSteps && (
-              <div className="report-next">
-                <h4>{L.report.nextSteps}</h4>
-                <p className="report-text">{s.nextSteps}</p>
-              </div>
-            )}
-            <p className="report-by">
-              <Avatar user={user(s.authorId)} size={20} /> {fill(L.summaryBy, { name: user(s.authorId).name, when: fmtDateTime(s.sharedAt!) })}
-            </p>
-            {s.replies.length > 0 && (
-              <div className="report-replies">
-                <h4>{L.report.replies}</h4>
-                {s.replies.map((r) => (
-                  <p key={r.id} className="report-text">
-                    «{r.text}» <span className="muted small">— {user(r.authorId).name}, {fmtDateTime(r.at)}</span>
-                  </p>
-                ))}
-              </div>
-            )}
-          </>
+        {shared.length > 0 ? (
+          shared.map((s) => (
+            <div key={s.authorId} className="report-summary">
+              <p className="report-text">{s.feedback}</p>
+              {s.nextSteps && (
+                <div className="report-next">
+                  <h4>{L.report.nextSteps}</h4>
+                  <p className="report-text">{s.nextSteps}</p>
+                </div>
+              )}
+              <p className="report-by">
+                <Avatar user={user(s.authorId)} size={20} /> {fill(L.summaryBy, { name: user(s.authorId).name, when: fmtDateTime(s.sharedAt!) })}
+              </p>
+              {s.replies.length > 0 && (
+                <div className="report-replies">
+                  <h4>{L.report.replies}</h4>
+                  {s.replies.map((r) => (
+                    <p key={r.id} className="report-text">
+                      «{r.text}» <span className="muted small">— {user(r.authorId).name}, {fmtDateTime(r.at)}</span>
+                    </p>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))
         ) : (
           <p className="muted">{L.report.noFeedback}</p>
         )}

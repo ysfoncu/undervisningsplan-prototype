@@ -72,3 +72,9 @@ export function initials(name: string): string {
 export const uid = () => Math.random().toString(36).slice(2, 10);
 
 export const nowIso = () => new Date().toISOString();
+
+/** Clock time of an ISO timestamp, Norwegian style: "15.20". */
+export function fmtTime(iso: string): string {
+  const d = new Date(iso);
+  return `${String(d.getHours()).padStart(2, "0")}.${String(d.getMinutes()).padStart(2, "0")}`;
+}

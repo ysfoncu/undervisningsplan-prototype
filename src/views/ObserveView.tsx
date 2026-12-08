@@ -1,98 +1,240 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PlanEditor } from "../components/PlanEditor";
-import { useAnnotations } from "../collab";
-import { fmtDateTime, fmtOffset } from "../format";
+import { fmtDateTime, fmtLesson, fmtOffset, fmtTime } from "../format";
 import { fill, L } from "../labels";
-import { accessOf, canReactOn, canSeeMedia, statusOf, summaryAuthorOf, useStore } from "../store";
-import type { MediaRef, Note, NoteKind, Observation, Plan } from "../types";
+import { accessOf, canObserveAs, canReactOn, canSeeMedia, canWriteSummary, liveSession, sharedSummaries, useStore } from "../store";
+import type { MediaRef, Note, NoteKind, Observation, Plan, Summary } from "../types";
 import { Avatar, Dialog, Empty, Icon, When } from "../components/ui";
 import { fmtBytes, MAX_VIDEO_BYTES, putMedia, shrinkImage, useMediaUrl } from "../media";
 
 export const KINDS: NoteKind[] = ["styrke", "forslag", "sporsmal"];
 export const KIND_ICON: Record<NoteKind, string> = { styrke: "★", forslag: "💡", sporsmal: "?" };
 
+/** Animation length, or 0 when the viewer prefers reduced motion. */
+function motionMs(ms: number) {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? 0 : ms;
+}
+
+/**
+ * "Vis planen ved siden av": open/closed (remembered per viewer) with a short
+ * exit animation before the layout changes. Used live and after the lesson.
+ */
+function usePlanSide() {
+  const [open, setOpen] = useState(() => {
+    try {
+      return localStorage.getItem("obs-plan-side") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [closing, setClosing] = useState(false);
+  const toggle = () => {
+    if (closing) return;
+    const next = !open;
+    try {
+      localStorage.setItem("obs-plan-side", next ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+    if (next) return setOpen(true);
+    setClosing(true);
+    window.setTimeout(() => {
+      setOpen(false);
+      setClosing(false);
+    }, motionMs(200));
+  };
+  return { open, closing, shown: open && !closing, toggle };
+}
+
+/** Only the plan text: no markeringer, comments or selection menu. */
+function PlanSide({ plan, closing }: { plan: Plan; closing: boolean }) {
+  const { me, showToast } = useStore();
+  return (
+    <section className={`card live-plan ${closing ? "is-closing" : ""}`} aria-labelledby="live-plan-h">
+      <h3 id="live-plan-h">{L.planAside}</h3>
+      <p className="muted small">{L.planSideHint}</p>
+      <PlanEditor planId={plan.id} me={me} editable={false} canAnnotate={false} annotations={[]} toast={showToast} compact />
+    </section>
+  );
+}
+
 export function ObserveTab({ plan }: { plan: Plan }) {
-  const { me, state, startObservation, restartObservation, showToast } = useStore();
+  const { me, user, startObservation, restartObservation, markDone, showToast } = useStore();
   const access = accessOf(plan, me.id);
+  const side = usePlanSide();
+  const [confirmDone, setConfirmDone] = useState(false);
+  const [writing, setWriting] = useState(false);
+  // After a reopen, start from the previous closing comment.
+  const [finalNote, setFinalNote] = useState(plan.finalNote?.text ?? "");
   const isOwner = access === "owner";
   const mine = plan.observations.find((o) => o.observerId === me.id);
-  const active = plan.observations.filter((o) => !o.endedAt);
-  const ended = plan.observations.filter((o) => o.endedAt);
+  const live = liveSession(plan);
+  // Shown notes: ended records with notes (someone who only started has none).
+  const ended = plan.observations.filter((o) => o.endedAt && o.notes.length > 0);
+  const anyEnded = !live && plan.observations.length > 0;
   const observers = plan.participants.filter((p) => p.access === "observator");
 
-  if (mine && !mine.endedAt) return <LiveObserver plan={plan} obs={mine} />;
+  // The joint observation is open to the owner and every observer: they all get the live screen.
+  if (live && canObserveAs(access))
+    return <LiveObserver plan={plan} obs={mine && !mine.endedAt ? mine : { observerId: me.id, startedAt: live.startedAt, endedAt: null, notes: [] }} />;
 
   const hasText = plan.body.trim().length > 0;
-  const canObserve = access === "observator" && plan.phase !== "done" && !mine && hasText;
+  // Invited observers and the owner (to note from their own lesson) can observe.
+  const mayObserve = access === "observator" || isOwner;
+  const canObserve = mayObserve && plan.phase !== "done" && plan.observations.length === 0 && hasText;
+  // Feedback is optional: the owner can complete the plan once nobody is observing.
+  const canComplete = isOwner && plan.phase === "observe" && !live;
+
+  const notStarted = plan.observations.length === 0 && (
+    <section className="card center">
+      <div className="big-icon" aria-hidden="true">
+        👀
+      </div>
+      <h3>{L.obsNotStarted}</h3>
+      <p className="muted">
+        {!hasText ? L.obsNeedsPublish : isOwner ? (observers.length ? L.obsNotStartedStudent : L.obsNoObservers) : L.obsNotStartedObserver}
+      </p>
+    </section>
+  );
+
+  const startCard = canObserve && (
+    <section className="card card-accent">
+      <p className="small muted">{plan.info.title}</p>
+      <button className="btn btn-primary btn-lg btn-block" onClick={() => startObservation(plan.id)}>
+        ▶ {L.obsStart}
+      </button>
+      <p className="small muted start-hint">{isOwner ? L.obsStartHintOwner : L.obsStartHint}</p>
+    </section>
+  );
+
+  // After the lesson: what happened, plus the actions for this phase in one place.
+  // Summary feedback: every Observatør may add one (optional); the owner may not.
+  // Shared ones → cards above everything. Before that only a one-line entry
+  // point, and the form opens next to the notes so the author can read while writing.
+  const canSum = canWriteSummary(plan, me.id);
+  const mySum = plan.summaries.find((x) => x.authorId === me.id);
+  const shared = sharedSummaries(plan);
+  const hasDraft = !!mySum && !mySum.sharedAt && !!(mySum.feedback || mySum.nextSteps);
+  const hasObservers = plan.participants.some((p) => p.access === "observator");
+  const feedbackRow = canSum ? (
+    writing ? (
+      // The row expands in place into the form.
+      <SummaryForm plan={plan} onClose={() => setWriting(false)} />
+    ) : (
+    !mySum?.sharedAt && (
+      <div className={`feedback-row ${hasDraft ? "is-draft" : ""}`}>
+        <span>{hasDraft ? L.summaryDraftRow : L.summaryRow}</span>
+        <button className="btn btn-sm btn-primary" onClick={() => setWriting(true)}>
+          {hasDraft ? L.summaryContinue : L.summaryWrite}
+        </button>
+      </div>
+    )
+    )
+  ) : (
+    shared.length === 0 &&
+    hasObservers && (
+      <div className="feedback-row">
+        <span className="muted">{L.summaryComing}</span>
+      </div>
+    )
+  );
+  const endRec = plan.observations.find((o) => o.endedAt);
+  const total = plan.observations.reduce((n, o) => n + o.notes.length, 0);
+  const phaseCard = anyEnded && plan.phase !== "done" && (
+    <section className="card restart-card">
+      <p className="small muted">
+        {endRec?.endedBy === me.id
+          ? fill(L.obsEndedByMe, { when: fmtDateTime(endRec.endedAt!), n: total })
+          : fill(L.obsEndedBy, { when: endRec?.endedAt ? fmtDateTime(endRec.endedAt) : "", name: endRec?.endedBy ? user(endRec.endedBy).name : "", n: total })}
+      </p>
+      <p className="small shared-note">✓ {L.obsNowVisibleAll}</p>
+      {feedbackRow}
+      <div className="row wrap phase-actions">
+        {mayObserve && (
+          <button
+            className="btn"
+            onClick={() => {
+              restartObservation(plan.id);
+              showToast(L.obsRestarted);
+            }}
+          >
+            ▶ {L.obsRestart}
+          </button>
+        )}
+        <button className={`btn ${side.shown ? "is-on" : ""}`} aria-pressed={side.shown} onClick={side.toggle}>
+          {side.shown ? L.planSideHide : L.planSideShow}
+        </button>
+        {canComplete && (
+          <button className="btn btn-success phase-done" onClick={() => setConfirmDone(true)}>
+            ✓ {L.markDone}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+
+  // Readers and editors are not in the observation: they only see that it runs.
+  const liveBanner = live && (
+    <div className="banner banner-purple">
+      <span className="pulse" aria-hidden="true" /> {fill(L.obsRunningOthers, { name: user(live.startedBy.id).name, time: fmtTime(live.startedBy.at) })}
+    </div>
+  );
+
+  const sharedCard =
+    shared.length > 0 &&
+    shared.map((x) => (x.authorId === me.id && writing ? null : <SharedSummary key={x.authorId} summary={x} onEdit={x.authorId === me.id && canSum ? () => setWriting(true) : undefined} />));
+
+  const results = ended.length > 0 && <Results plan={plan} observations={ended} />;
+
+  const doneDialog = confirmDone && (
+    <Dialog title={L.doneConfirmTitle} onClose={() => setConfirmDone(false)}>
+      <p>{L.doneConfirmBody}</p>
+      <div className="field">
+        <label htmlFor="final-note">{L.finalNoteLabel}</label>
+        <textarea id="final-note" rows={4} autoFocus placeholder={L.finalNotePh} value={finalNote} onChange={(e) => setFinalNote(e.target.value)} />
+      </div>
+      <div className="row dialog-actions">
+        <button
+          className="btn btn-success"
+          onClick={() => {
+            setConfirmDone(false);
+            markDone(plan.id, finalNote);
+            showToast(L.markDoneToast);
+          }}
+        >
+          ✓ {L.markDone}
+        </button>
+        <button className="btn" onClick={() => setConfirmDone(false)}>
+          {L.deleteCancel}
+        </button>
+      </div>
+    </Dialog>
+  );
+
+  // With the plan open: plan | the rest.
+  if (side.open && anyEnded)
+    return (
+      <div className="live-split">
+        <PlanSide plan={plan} closing={side.closing} />
+        <div key="stack" className="live-notes live-stack">
+          {phaseCard}
+          {sharedCard}
+          {results}
+        </div>
+        {doneDialog}
+      </div>
+    );
 
   return (
-    <div className="two-col">
-      <div className="col-main">
-        {plan.observations.length === 0 && (
-          <section className="card center">
-            <div className="big-icon" aria-hidden="true">
-              👀
-            </div>
-            <h3>{L.obsNotStarted}</h3>
-            <p className="muted">
-              {!hasText ? L.obsNeedsPublish : isOwner ? (observers.length ? L.obsNotStartedStudent : L.obsNoObservers) : L.obsNotStartedObserver}
-            </p>
-          </section>
-        )}
-
-        {canObserve && (
-          <section className="card card-accent">
-            <p className="small muted">{plan.info.title}</p>
-            <button className="btn btn-primary btn-lg btn-block" onClick={() => {
-                startObservation(plan.id);
-              }}>
-              ▶ {L.obsStart}
-            </button>
-            <p className="small muted start-hint">{L.obsStartHint}</p>
-          </section>
-        )}
-
-        {mine?.endedAt && plan.phase !== "done" && access === "observator" && (
-          <section className="card restart-card">
-            <p className="small muted">{fill(L.obsEndedMine, { when: fmtDateTime(mine.endedAt), n: mine.notes.length })}</p>
-            <p className="small shared-note">✓ {L.obsNowVisible}</p>
-            <button
-              className="btn btn-lg"
-              onClick={() => {
-                restartObservation(plan.id);
-                showToast(L.obsRestarted);
-              }}
-            >
-              ▶ {L.obsRestart}
-            </button>
-          </section>
-        )}
-
-        {active.length > 0 && (
-          <div className="banner banner-purple">
-            <span className="pulse" aria-hidden="true" /> {active.length === 1 ? L.obsHiddenForStudentOne : fill(L.obsHiddenForStudent, { n: active.length })}
-            {!isOwner && <div className="small">{L.obsHiddenForOther}</div>}
-          </div>
-        )}
-
-        {ended.length > 0 && <Results plan={plan} observations={ended} />}
-      </div>
-
-      <aside className="col-side">
-        {ended.length > 0 ? (
-          <SummaryCard plan={plan} />
-        ) : (
-          statusOf(plan) !== "done" && (
-            <section className="card">
-              <h3>{L.summary}</h3>
-              <p className="muted small">
-                {L.summaryWaitingObs}
-                {summaryAuthorOf(plan, state.users) && ` (${summaryAuthorOf(plan, state.users)!.name})`}
-              </p>
-            </section>
-          )
-        )}
-      </aside>
+    // One column: actions on top, then shared feedback, then the notes.
+    <div key="grid" className={`obs-col ${anyEnded ? "live-notes" : ""}`}>
+      {notStarted}
+      {startCard}
+      {phaseCard}
+      {sharedCard}
+      {liveBanner}
+      {results}
+      {doneDialog}
     </div>
   );
 }
@@ -109,13 +251,15 @@ function useNow(ms = 1000) {
 }
 
 function LiveObserver({ plan, obs }: { plan: Plan; obs: Observation }) {
-  const { me, user, addNote, deleteNote, updateNote, endObservation, fastForward, showToast } = useStore();
-  const annotations = useAnnotations(plan.id);
+  const { me, user, addNote, deleteNote, updateNote, endObservation, showToast } = useStore();
   const now = useNow();
   const elapsed = (now - new Date(obs.startedAt).getTime()) / 1000;
   const [kind, setKind] = useState<NoteKind>("styrke");
   const [text, setText] = useState("");
-  const [showPlan, setShowPlan] = useState(false);
+  // Plan beside the notes (read-only body only). Remembered per viewer.
+  const side = usePlanSide();
+  const [leaving, setLeaving] = useState(false);
+
   const ta = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<Pending[]>([]);
@@ -183,6 +327,7 @@ function LiveObserver({ plan, obs }: { plan: Plan; obs: Observation }) {
   }, []);
 
   const owner = user(plan.ownerId);
+  const startedBy = liveSession(plan)?.startedBy;
 
   // Reminder that notes stay hidden until the observation is ended; closable, remembered per person.
   const infoKey = `undervisningsplan-hint-obs-${me.id}`;
@@ -203,25 +348,48 @@ function LiveObserver({ plan, obs }: { plan: Plan; obs: Observation }) {
   };
 
   return (
-    <div className="live">
+    <div className={`live ${leaving ? "is-leaving" : ""}`}>
       <div className="live-bar">
-        <span className="live-dot" aria-hidden="true" /> {L.live}
-        <span className="live-timer" aria-label="Tid siden start">
-          {fmtOffset(elapsed)}
-        </span>
-        <button className="demo-btn demo-btn-dark" title={L.demoForwardHint} onClick={() => fastForward(plan.id, 300)}>
-          {L.demoForward}
-        </button>
-        <button
-          className="live-end-btn"
-          onClick={() => {
-            // No confirmation: ending can be undone with "Start observasjonen igjen".
-            endObservation(plan.id);
-            showToast(fill(L.obsEnded, { name: owner.name }));
-          }}
-        >
-          ■ {L.obsEnd}
-        </button>
+        <div className="live-bar-time">
+          <span className="live-dot" aria-hidden="true" /> {L.live}
+          <span className="live-timer" aria-label="Tid siden start">
+            {fmtOffset(elapsed)}
+          </span>
+        </div>
+        {/* The essentials while observing: which lesson, whose, when. */}
+        <div className="live-bar-info">
+          <strong className="live-bar-title">{plan.info.title.trim() || L.untitled}</strong>
+          <span className="live-bar-sub">
+            {[owner.id === me.id ? L.liveYourLesson : owner.name, [plan.info.subject, plan.info.className].filter(Boolean).join(" · "), plan.info.date ? fmtLesson(plan.info.date, plan.info.startTime) : ""]
+              .filter(Boolean)
+              .join(" · ")}
+          </span>
+          {startedBy && (
+            <span className="live-bar-started">
+              {fill(L.liveStartedBy, { name: startedBy.id === me.id ? L.you : user(startedBy.id).name, time: fmtTime(startedBy.at) })}
+            </span>
+          )}
+          <span className="live-bar-hidden">🔒 {fill(L.liveHiddenCount, { n: obs.notes.length })}</span>
+        </div>
+        <div className="live-bar-actions">
+          <button className={`live-plan-btn ${side.shown ? "is-on" : ""}`} aria-pressed={side.shown} onClick={side.toggle}>
+            {side.shown ? L.planSideHide : L.planSideShow}
+          </button>
+          <button
+            className="live-end-btn"
+            onClick={() => {
+              // No confirmation: ending can be undone with "Start observasjonen igjen".
+              if (leaving) return;
+              setLeaving(true);
+              window.setTimeout(() => {
+                endObservation(plan.id);
+                showToast(L.obsEndedAll);
+              }, motionMs(240));
+            }}
+          >
+            ■ {L.obsEnd}
+          </button>
+        </div>
       </div>
 
       {showInfo && (
@@ -239,7 +407,10 @@ function LiveObserver({ plan, obs }: { plan: Plan; obs: Observation }) {
         </div>
       )}
 
-      <div className="live-grid">
+      <div className={side.open ? "live-split" : ""}>
+      {side.open && <PlanSide plan={plan} closing={side.closing} />}
+      {/* Keyed on the layout so the notes area fades in again after it moves. */}
+      <div key={side.open ? "stack" : "grid"} className={`live-notes ${side.open ? "live-stack" : "live-grid"}`}>
         <section
           className={`card composer-card ${dragging ? "is-dragging" : ""}`}
           aria-label="Nytt notat"
@@ -334,14 +505,6 @@ function LiveObserver({ plan, obs }: { plan: Plan; obs: Observation }) {
               {L.noteSave}
             </button>
           </div>
-          <button className="link-btn" aria-expanded={showPlan} onClick={() => setShowPlan((s) => !s)}>
-            {showPlan ? "▾" : "▸"} {L.planAside}
-          </button>
-          {showPlan && (
-            <div className="plan-aside">
-              <PlanEditor planId={plan.id} me={me} editable={false} canAnnotate={false} annotations={annotations} toast={showToast} compact />
-            </div>
-          )}
         </section>
 
         <section className="card" aria-labelledby="mine-h">
@@ -364,6 +527,7 @@ function LiveObserver({ plan, obs }: { plan: Plan; obs: Observation }) {
             ))}
           </ul>
         </section>
+      </div>
       </div>
 
 
@@ -816,108 +980,72 @@ function Results({ plan, observations }: { plan: Plan; observations: Observation
 
 // ─── Summary ────────────────────────────────────────────────────────────────
 
-function SummaryCard({ plan }: { plan: Plan }) {
-  const { me, state, user, saveSummary, markDone, showToast } = useStore();
-  const author = summaryAuthorOf(plan, state.users);
-  const isAuthor = author?.id === me.id;
-  const isOwner = plan.ownerId === me.id;
-  const s = plan.summary;
-  const myLive = plan.observations.some((o) => !o.endedAt && o.observerId === me.id);
-  const editable = isAuthor && plan.phase !== "done" && !myLive;
-
+/** The summary feedback form, docked next to the notes. Share or save a draft. */
+function SummaryForm({ plan, onClose }: { plan: Plan; onClose: () => void }) {
+  const { user, saveSummary, showToast } = useStore();
+  const { me } = useStore();
+  const s = plan.summaries.find((x) => x.authorId === me.id);
   const [feedback, setFeedback] = useState(s?.feedback ?? "");
   const [next, setNext] = useState(s?.nextSteps ?? "");
-  const [editing, setEditing] = useState(!s?.sharedAt);
-  // After a reopen, start from the previous closing comment.
-  const [finalNote, setFinalNote] = useState(plan.finalNote?.text ?? "");
-
-  if (editable && editing) {
-    return (
-      <section className="card card-accent" aria-labelledby="sum-h">
+  return (
+    <section className="fb-form" aria-labelledby="sum-h">
+      <div className="row between">
         <h3 id="sum-h">{L.summary}</h3>
-        <p className="muted small">{L.summaryIntro}</p>
-        <div className="field">
-          <label htmlFor="sf-fb">{L.summaryFeedback}</label>
-          <textarea id="sf-fb" rows={5} placeholder={L.summaryFeedbackPh} value={feedback} onChange={(e) => setFeedback(e.target.value)} />
-        </div>
-        <div className="field">
-          <label htmlFor="sf-next">{L.summaryNext}</label>
-          <textarea id="sf-next" rows={3} placeholder={L.summaryNextPh} value={next} onChange={(e) => setNext(e.target.value)} />
-        </div>
-        <div className="stack">
-          <button
-            className="btn btn-primary btn-block"
-            disabled={!feedback.trim()}
-            onClick={() => {
-              saveSummary(plan.id, feedback.trim(), next.trim(), true);
-              setEditing(false);
-              showToast(fill(L.summaryShared, { name: user(plan.ownerId).name }));
-            }}
-          >
-            {L.summaryShare}
-          </button>
-          <button
-            className="btn btn-block"
-            onClick={() => {
-              saveSummary(plan.id, feedback.trim(), next.trim(), false);
-              showToast(L.saved);
-            }}
-          >
-            {L.summarySaveDraft}
-          </button>
-        </div>
-      </section>
-    );
-  }
-
-  // Feedback is optional: the student can complete the plan once nobody is observing.
-  const canComplete = isOwner && plan.phase === "observe" && !plan.observations.some((o) => !o.endedAt);
-  const doneButton = canComplete && (
-    <div className="final-note">
-      <div className="field">
-        <label htmlFor="final-note">{L.finalNoteLabel}</label>
-        <textarea id="final-note" rows={3} placeholder={L.finalNotePh} value={finalNote} onChange={(e) => setFinalNote(e.target.value)} />
+        <button className="icon-btn" aria-label={L.summaryClose} title={L.summaryClose} onClick={onClose}>
+          <Icon name="close" size={18} />
+        </button>
       </div>
-      <button
-        className="btn btn-success btn-block"
-        onClick={() => {
-          markDone(plan.id, finalNote);
-          showToast(L.markDoneToast);
-        }}
-      >
-        ✓ {L.markDone}
-      </button>
-    </div>
+      <p className="muted small">{L.summaryIntro}</p>
+      <div className="field">
+        <label htmlFor="sf-fb">{L.summaryFeedback}</label>
+        <textarea id="sf-fb" rows={6} autoFocus placeholder={L.summaryFeedbackPh} value={feedback} onChange={(e) => setFeedback(e.target.value)} />
+      </div>
+      <div className="field">
+        <label htmlFor="sf-next">{L.summaryNext}</label>
+        <textarea id="sf-next" rows={3} placeholder={L.summaryNextPh} value={next} onChange={(e) => setNext(e.target.value)} />
+      </div>
+      <div className="row wrap fb-actions">
+        <button
+          className="btn btn-primary"
+          disabled={!feedback.trim()}
+          onClick={() => {
+            saveSummary(plan.id, feedback.trim(), next.trim(), true);
+            onClose();
+            showToast(fill(L.summaryShared, { name: user(plan.ownerId).name }));
+          }}
+        >
+          {L.summaryShare}
+        </button>
+        <button
+          className="btn"
+          onClick={() => {
+            saveSummary(plan.id, feedback.trim(), next.trim(), false);
+            showToast(L.saved);
+          }}
+        >
+          {L.summarySaveDraft}
+        </button>
+      </div>
+    </section>
   );
+}
 
-  if (!s?.sharedAt) {
-    return (
-      <section className="card">
-        <h3>{L.summary}</h3>
-        <p className="muted small">{author ? fill(L.summaryWaiting, { name: author.name }) : L.summaryNone}</p>
-        {doneButton && (
-          <>
-            <p className="muted small">{L.markDoneHint}</p>
-            {doneButton}
-          </>
-        )}
-      </section>
-    );
-  }
-
+/** Shared summary feedback: the first thing on the tab once it exists. */
+function SharedSummary({ summary: s, onEdit }: { summary: Summary; onEdit?: () => void }) {
+  const { user } = useStore();
   const by = user(s.authorId);
   return (
     <section className="card card-accent" aria-labelledby="sum-h2">
       <div className="row between">
         <h3 id="sum-h2">{L.summary}</h3>
-        {editable && (
-          <button className="btn btn-subtle" onClick={() => setEditing(true)}>
+        {onEdit && (
+          <button className="btn btn-subtle" onClick={onEdit}>
             ✎ {L.edit}
           </button>
         )}
       </div>
       <p className="muted small">
-        <Avatar user={by} size={16} /> {fill(L.summaryBy, { name: by.name, when: fmtDateTime(s.sharedAt) })}
+        <Avatar user={by} size={16} /> {fill(L.summaryBy, { name: by.name, when: fmtDateTime(s.sharedAt!) })}
       </p>
       <div className="sum-block">
         <p>{s.feedback}</p>
@@ -928,7 +1056,6 @@ function SummaryCard({ plan }: { plan: Plan }) {
           <p>{s.nextSteps}</p>
         </div>
       )}
-
       {s.replies.map((r) => {
         const u = user(r.authorId);
         return (
@@ -943,8 +1070,6 @@ function SummaryCard({ plan }: { plan: Plan }) {
           </div>
         );
       })}
-
-      {doneButton}
     </section>
   );
 }

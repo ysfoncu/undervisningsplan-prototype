@@ -1,10 +1,10 @@
 import { fmtLesson } from "./format";
 import { fill, L } from "./labels";
-import { accessOf, statusOf, summaryAuthorOf } from "./store";
+import { accessOf, statusOf } from "./store";
 import type { Plan, User } from "./types";
 
 /** One line telling the viewer what happens next, and whether it is on them. */
-export function nextAction(p: Plan, me: User, users: User[]): { text: string; mine: boolean } {
+export function nextAction(p: Plan, me: User, _users?: User[]): { text: string; mine: boolean } {
   const s = statusOf(p);
   const access = accessOf(p, me.id);
   const when = fmtLesson(p.info.date, p.info.startTime);
@@ -34,7 +34,8 @@ export function nextAction(p: Plan, me: User, users: User[]): { text: string; mi
     const myObs = p.observations.find((o) => o.observerId === me.id);
     if (myObs && !myObs.endedAt) return { text: L.next.observerLive, mine: true };
     if (s === "published" || (s === "observing" && !myObs)) return { text: when ? fill(L.next.observer, { when }) : L.next.observerNoWhen, mine: true };
-    if (s === "awaitingSummary" && summaryAuthorOf(p, users)?.id === me.id) return { text: L.next.observerSummary, mine: true };
+    if ((s === "awaitingSummary" || s === "summaryReady") && !p.summaries.some((x) => x.authorId === me.id && x.sharedAt))
+      return { text: L.next.observerSummary, mine: true };
   }
   return { text: "", mine: false };
 }

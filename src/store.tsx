@@ -3,7 +3,7 @@ import { deleteDoc, isResetting, resetAll, setStartTemplate } from "./collab";
 import { seed, TEMPLATES, type TemplateId } from "./data";
 import { fmtOffset, nowIso, uid } from "./format";
 import { fill, L } from "./labels";
-import type { Access, MediaRef, Note, NoteKind, Plan, PlanInfo, State, User } from "./types";
+import type { Access, MediaRef, Note, NoteKind, Plan, PlanInfo, State, Summary, User } from "./types";
 import { deleteMedia } from "./media";
 
 export const STORAGE_KEY = "undervisningsplan-proto-v6";
@@ -16,7 +16,14 @@ function load(): State {
     if (raw) {
       const s = JSON.parse(raw) as State;
       // The example plans were removed from the prototype; drop stored copies.
-      return { ...s, plans: s.plans.filter((p) => !EXAMPLE_IDS.includes(p.id)) };
+      // Older data had one plan.summary; it becomes the first of plan.summaries.
+      const plans = s.plans
+        .filter((p) => !EXAMPLE_IDS.includes(p.id))
+        .map((p) => {
+          const old = (p as Plan & { summary?: Summary | null }).summary;
+          return p.summaries ? p : { ...p, summaries: old ? [old] : [] };
+        });
+      return { ...s, plans };
     }
   } catch {
     /* storage blocked or corrupt: fall back to seed */
@@ -60,9 +67,21 @@ export type StatusKey = keyof typeof L.status;
 export function statusOf(p: Plan): StatusKey {
   if (p.phase === "done") return "done";
   if (p.observations.some((o) => !o.endedAt)) return "observing";
-  if (p.phase === "observe") return p.summary?.sharedAt ? "summaryReady" : "awaitingSummary";
+  if (p.phase === "observe") return p.summaries.some((x) => x.sharedAt) ? "summaryReady" : "awaitingSummary";
   return p.participants.length > 0 ? "published" : "draft";
 }
+
+/** The plan's joint observation while it runs: its lesson-clock start, or null. */
+export function liveSession(p: Plan): { startedAt: string; startedBy: { id: string; at: string } } | null {
+  const live = p.observations.filter((x) => !x.endedAt);
+  if (!live.length) return null;
+  // Older data has no startedBy: the first record belongs to whoever started.
+  const by = live.find((x) => x.startedBy)?.startedBy ?? { id: live[0].observerId, at: live[0].startedAt };
+  return { startedAt: live[0].startedAt, startedBy: by };
+}
+
+/** Who may start an observation: invited observers and the plan owner. */
+export const canObserveAs = (a: ReturnType<typeof accessOf>) => a === "observator" || a === "owner";
 
 /** Photos and video from the classroom: only the student and the observers. */
 export function canSeeMedia(p: Plan, userId: string): boolean {
@@ -88,13 +107,14 @@ export function accessOf(p: Plan, userId: string): Access | "owner" | null {
   return p.participants.find((x) => x.userId === userId)?.access ?? null;
 }
 
-/**
- * Who writes the final feedback: the first observer who is a supervisor,
- * otherwise the first observer.
- */
-export function summaryAuthorOf(p: Plan, users: User[]): User | null {
-  const obs = p.participants.filter((x) => x.access === "observator").map((x) => users.find((u) => u.id === x.userId)!);
-  return obs.find((u) => u.role === "veileder") ?? obs[0] ?? null;
+/** Every Observatør may add one summary feedback until the plan is completed; the owner may not. */
+export function canWriteSummary(p: Plan, userId: string): boolean {
+  return p.phase !== "done" && accessOf(p, userId) === "observator";
+}
+
+/** Shared summaries in the order they were shared. */
+export function sharedSummaries(p: Plan): Summary[] {
+  return p.summaries.filter((x) => x.sharedAt).sort((a, b) => a.sharedAt!.localeCompare(b.sharedAt!));
 }
 
 /** A new plan starts empty: the student sets date, time and duration. */
@@ -142,7 +162,6 @@ interface Store {
   endObservation: (planId: string) => void;
   /** Observer resumes their ended observation; the lesson clock continues where it stopped. */
   restartObservation: (planId: string) => void;
-  fastForward: (planId: string, sec: number) => void;
   saveSummary: (planId: string, feedback: string, nextSteps: string, share: boolean) => void;
   /** Optional closing comment from the student, shown in the report. */
   markDone: (planId: string, finalNote?: string) => void;
@@ -230,7 +249,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             comments: [],
             participants: [],
             observations: [],
-            summary: null,
+            summaries: [],
             log: [{ at: t, text: L.hCreated }],
             createdAt: t,
             updatedAt: t,
@@ -293,41 +312,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         })),
       startObservation: (planId) =>
         upd(planId, (p) =>
-          // Only invited observers observe; the owner cannot observe their own plan.
-          accessOf(p, me.id) !== "observator" || p.observations.some((o) => o.observerId === me.id)
+          // One joint observation per plan: the first person starts it for everyone.
+          !canObserveAs(accessOf(p, me.id)) || liveSession(p) || p.observations.length > 0
             ? p
             : logged(
-                {
-                  ...p,
-                  phase: "observe",
-                  // Join the lesson clock of anyone already observing, so all
-                  // observers' notes line up in time.
-                  observations: [
-                    ...p.observations,
-                    {
-                      observerId: me.id,
-                      startedAt:
-                        p.observations
-                          .filter((o) => !o.endedAt)
-                          .map((o) => o.startedAt)
-                          .sort()[0] ?? nowIso(),
-                      endedAt: null,
-                      notes: [],
-                    },
-                  ],
-                },
+                { ...p, phase: "observe", observations: [{ observerId: me.id, startedAt: nowIso(), startedBy: { id: me.id, at: nowIso() }, endedAt: null, notes: [] }] },
                 fill(L.hObsStart, { name: me.name }),
               ),
         ),
       addNote: (planId, note) =>
-        upd(planId, (p) => ({
-          ...p,
-          observations: p.observations.map((o) => {
-            if (o.observerId !== me.id || o.endedAt) return o;
-            const offsetSec = (Date.now() - new Date(o.startedAt).getTime()) / 1000;
-            return { ...o, notes: [...o.notes, { id: uid(), offsetSec, ...note }] };
-          }),
-        })),
+        upd(planId, (p) => {
+          const live = liveSession(p);
+          if (!live || !canObserveAs(accessOf(p, me.id))) return p;
+          const offsetSec = (Date.now() - new Date(live.startedAt).getTime()) / 1000;
+          const n = { id: uid(), offsetSec, ...note };
+          const mine = p.observations.find((o) => o.observerId === me.id);
+          // Joining a running observation: the first note creates my record on the shared clock.
+          return mine
+            ? { ...p, observations: p.observations.map((o) => (o === mine ? { ...o, notes: [...o.notes, n] } : o)) }
+            : { ...p, observations: [...p.observations, { observerId: me.id, startedAt: live.startedAt, startedBy: live.startedBy, endedAt: null, notes: [n] }] };
+        }),
       deleteNote: (planId, noteId) =>
         upd(planId, (p) => {
           const mine = p.observations.find((o) => o.observerId === me.id);
@@ -358,48 +362,43 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return mine.endedAt ? logged(next, fill(L.hNoteEdited, { name: me.name, t: fmtOffset(note.offsetSec) })) : next;
         }),
       endObservation: (planId) =>
-        upd(planId, (p) =>
-          logged(
-            { ...p, observations: p.observations.map((o) => (o.observerId === me.id ? { ...o, endedAt: nowIso() } : o)) },
+        upd(planId, (p) => {
+          // Anyone in the joint observation ends it for everyone; all notes become visible.
+          if (!liveSession(p) || !canObserveAs(accessOf(p, me.id))) return p;
+          const at = nowIso();
+          return logged(
+            { ...p, observations: p.observations.map((o) => (o.endedAt ? o : { ...o, endedAt: at, endedBy: me.id })) },
             fill(L.hObsEnd, { name: me.name }),
-          ),
-        ),
+          );
+        }),
       restartObservation: (planId) =>
         upd(planId, (p) => {
-          const o = p.observations.find((x) => x.observerId === me.id);
-          if (!o?.endedAt || p.phase === "done" || accessOf(p, me.id) !== "observator") return p;
-          // Shift the start by the pause, so offsets of old and new notes stay on one lesson clock.
-          const pauseMs = Date.now() - new Date(o.endedAt).getTime();
-          const startedAt = new Date(new Date(o.startedAt).getTime() + pauseMs).toISOString();
+          if (liveSession(p) || !p.observations.length || p.phase === "done" || !canObserveAs(accessOf(p, me.id))) return p;
+          // Resume the joint observation for everyone. Each start moves by the pause,
+          // so old and new notes stay on one lesson clock.
+          const now = Date.now();
           return logged(
             {
               ...p,
               phase: "observe",
-              observations: p.observations.map((x) => (x.observerId === me.id ? { ...x, startedAt, endedAt: null } : x)),
+              observations: p.observations.map((x) => ({
+                ...x,
+                startedAt: new Date(new Date(x.startedAt).getTime() + (now - new Date(x.endedAt!).getTime())).toISOString(),
+                startedBy: { id: me.id, at: new Date(now).toISOString() },
+                endedAt: null,
+                endedBy: undefined,
+              })),
             },
             fill(L.hObsRestart, { name: me.name }),
           );
         }),
-      fastForward: (planId, sec) =>
-        upd(planId, (p) => ({
-          ...p,
-          observations: p.observations.map((o) =>
-            !o.endedAt ? { ...o, startedAt: new Date(new Date(o.startedAt).getTime() - sec * 1000).toISOString() } : o,
-          ),
-        })),
       saveSummary: (planId, feedback, nextSteps, share) =>
         upd(planId, (p) => {
-          const next: Plan = {
-            ...p,
-            summary: {
-              authorId: me.id,
-              feedback,
-              nextSteps,
-              sharedAt: share ? nowIso() : p.summary?.sharedAt ?? null,
-              replies: p.summary?.replies ?? [],
-            },
-          };
-          return share ? logged(next, L.hSummary) : next;
+          if (!canWriteSummary(p, me.id)) return p;
+          const old = p.summaries.find((x) => x.authorId === me.id);
+          const mine = { authorId: me.id, feedback, nextSteps, sharedAt: share ? nowIso() : old?.sharedAt ?? null, replies: old?.replies ?? [] };
+          const next: Plan = { ...p, summaries: old ? p.summaries.map((x) => (x === old ? mine : x)) : [...p.summaries, mine] };
+          return share ? logged(next, fill(L.hSummaryBy, { name: me.name })) : next;
         }),
       markDone: (planId, finalNote) =>
         upd(planId, (p) =>

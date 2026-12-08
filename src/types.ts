@@ -91,10 +91,18 @@ export interface Note {
   replies?: Reply[];
 }
 
+/**
+ * One person's notes in the plan's joint observation. All records share one
+ * session: started by anyone who may observe, ended for everyone at once.
+ */
 export interface Observation {
   observerId: string;
   startedAt: string;
   endedAt: string | null;
+  /** Who started (or restarted) the joint observation, and the clock time. */
+  startedBy?: { id: string; at: string };
+  /** Who ended the joint observation (set on every record at the end). */
+  endedBy?: string;
   notes: Note[];
 }
 
@@ -139,7 +147,8 @@ export interface Plan {
   comments: PlanComment[];
   participants: Participant[];
   observations: Observation[];
-  summary: Summary | null;
+  /** Optional summary feedback, one per Observatør (the owner cannot write one). */
+  summaries: Summary[];
   log: LogEntry[];
   createdAt: string;
   updatedAt: string;

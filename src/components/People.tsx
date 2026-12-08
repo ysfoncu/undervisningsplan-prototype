@@ -369,7 +369,7 @@ const RIGHTS: { key: Exclude<keyof typeof L.rights, "title" | "yes" | "no" | "fe
   { key: "write", who: ["owner", "redaktor", "observator"] },
   { key: "annotate", who: ["owner", "redaktor", "observator"] },
   { key: "resolve", who: ["owner", "redaktor", "observator"] },
-  { key: "observe", who: ["observator"] },
+  { key: "observe", who: ["owner", "observator"] },
   { key: "media", who: ["owner", "observator"] },
   { key: "react", who: ["owner", "leser", "redaktor", "observator"] },
   { key: "feedback", who: ["observator"] },
