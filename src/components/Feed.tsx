@@ -88,7 +88,7 @@ export function Feed({
           </button>
         )}
       </div>
-      {open && canResolve && <p className="feed-hint">{L.feedHowTo}</p>}
+      {open && canComment && <p className="feed-hint">{canResolve ? L.feedHowTo : L.feedHowToGuest}</p>}
 
       <div className="feed-scroll" ref={scrollRef}>
         {items.length === 0 ? (

@@ -8,8 +8,11 @@ export interface User {
   color: string;
 }
 
-/** What an invited person may do with one plan. Chosen by the owner. */
-export type Access = "leser" | "redaktor" | "observator";
+/**
+ * What an invited person may do with one plan. Both can comment, mark text and
+ * observe; only a Redaktør can change the plan text. Only the owner approves markings.
+ */
+export type Access = "redaktor" | "observator";
 
 /** The fixed "Om timen" block. No comments here. */
 export interface PlanInfo {
@@ -147,7 +150,7 @@ export interface Plan {
   comments: PlanComment[];
   participants: Participant[];
   observations: Observation[];
-  /** Optional summary feedback, one per Observatør (the owner cannot write one). */
+  /** Optional summary feedback, one per invited person (the owner cannot write one). */
   summaries: Summary[];
   log: LogEntry[];
   createdAt: string;

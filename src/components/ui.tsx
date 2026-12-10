@@ -180,16 +180,29 @@ export function Icon({ name, size = 20 }: { name: "share" | "history" | "close" 
 /** Close on Escape and return focus to the opener when unmounted. */
 function useOverlay(onClose: () => void) {
   const ref = useRef<HTMLDivElement>(null);
+  // Latest onClose without re-running the effect: callers pass a new function on
+  // every render, and re-running would pull focus out of the field being typed in.
+  const close = useRef(onClose);
+  close.current = onClose;
+  // Remember what had focus before the dialog rendered (an autoFocus field inside
+  // takes focus before effects run), so closing returns focus there.
+  const [opener] = useState(() => document.activeElement as HTMLElement | null);
   useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
-    ref.current?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    // Focus the dialog only when it opens, and not if a field inside already has focus (autoFocus).
+    if (!ref.current?.contains(document.activeElement)) ref.current?.focus();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close.current();
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
-      opener?.focus?.();
+      // Deferred, and skipped while another overlay holds focus (React dev mode
+      // mounts twice; restoring at once would pull focus out of the dialog).
+      window.setTimeout(() => {
+        if (document.querySelector(".modal, .drawer")?.contains(document.activeElement)) return;
+        if (opener && document.body.contains(opener)) opener.focus();
+      }, 0);
     };
-  }, [onClose]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   return ref;
 }
 

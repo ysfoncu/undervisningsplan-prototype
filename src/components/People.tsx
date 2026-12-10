@@ -4,7 +4,7 @@ import { missingForShare, useStore } from "../store";
 import type { Access, Plan, Role, User } from "../types";
 import { Icon, Person, When } from "./ui";
 
-const ACCESS: Access[] = ["leser", "redaktor", "observator"];
+const ACCESS: Access[] = ["observator", "redaktor"];
 /** Most people shown in the search list at once; typing narrows it. */
 const MAX_HITS = 50;
 
@@ -362,21 +362,21 @@ function AccessMenu({ value, onChange, label, suggested }: { value?: Access; onC
 }
 
 type Who = "owner" | Access;
-const WHO: Who[] = ["owner", "leser", "redaktor", "observator"];
+const WHO: Who[] = ["owner", "observator", "redaktor"];
 /** What each access level may do. Mirrors the checks in PlanView, ObserveView and store. */
 const RIGHTS: { key: Exclude<keyof typeof L.rights, "title" | "yes" | "no" | "feedbackNote" | "after">; who: Who[] }[] = [
-  { key: "read", who: ["owner", "leser", "redaktor", "observator"] },
-  { key: "write", who: ["owner", "redaktor", "observator"] },
+  { key: "read", who: ["owner", "redaktor", "observator"] },
+  { key: "write", who: ["owner", "redaktor"] },
   { key: "annotate", who: ["owner", "redaktor", "observator"] },
-  { key: "resolve", who: ["owner", "redaktor", "observator"] },
-  { key: "observe", who: ["owner", "observator"] },
-  { key: "media", who: ["owner", "observator"] },
-  { key: "react", who: ["owner", "leser", "redaktor", "observator"] },
-  { key: "feedback", who: ["observator"] },
+  { key: "resolve", who: ["owner"] },
+  { key: "observe", who: ["owner", "redaktor", "observator"] },
+  { key: "media", who: ["owner", "redaktor", "observator"] },
+  { key: "react", who: ["owner", "redaktor", "observator"] },
+  { key: "feedback", who: ["redaktor", "observator"] },
   { key: "manage", who: ["owner"] },
 ];
 
-/** A small table explaining Eier / Leser / Redaktør / Observatør. */
+/** A small table explaining Eier / Observatør / Redaktør. */
 function AccessRights({ open }: { open: boolean }) {
   return (
     <details className="rights" open={open}>

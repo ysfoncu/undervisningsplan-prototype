@@ -72,7 +72,7 @@ export function ObserveTab({ plan }: { plan: Plan }) {
   // Shown notes: ended records with notes (someone who only started has none).
   const ended = plan.observations.filter((o) => o.endedAt && o.notes.length > 0);
   const anyEnded = !live && plan.observations.length > 0;
-  const observers = plan.participants.filter((p) => p.access === "observator");
+  const observers = plan.participants;
 
   // The joint observation is open to the owner and every observer: they all get the live screen.
   if (live && canObserveAs(access))
@@ -80,7 +80,7 @@ export function ObserveTab({ plan }: { plan: Plan }) {
 
   const hasText = plan.body.trim().length > 0;
   // Invited observers and the owner (to note from their own lesson) can observe.
-  const mayObserve = access === "observator" || isOwner;
+  const mayObserve = canObserveAs(access);
   const canObserve = mayObserve && plan.phase !== "done" && plan.observations.length === 0 && hasText;
   // Feedback is optional: the owner can complete the plan once nobody is observing.
   const canComplete = isOwner && plan.phase === "observe" && !live;
@@ -115,7 +115,7 @@ export function ObserveTab({ plan }: { plan: Plan }) {
   const mySum = plan.summaries.find((x) => x.authorId === me.id);
   const shared = sharedSummaries(plan);
   const hasDraft = !!mySum && !mySum.sharedAt && !!(mySum.feedback || mySum.nextSteps);
-  const hasObservers = plan.participants.some((p) => p.access === "observator");
+  const hasObservers = plan.participants.length > 0;
   const feedbackRow = canSum ? (
     writing ? (
       // The row expands in place into the form.

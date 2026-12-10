@@ -21,7 +21,9 @@ function load(): State {
         .filter((p) => !EXAMPLE_IDS.includes(p.id))
         .map((p) => {
           const old = (p as Plan & { summary?: Summary | null }).summary;
-          return p.summaries ? p : { ...p, summaries: old ? [old] : [] };
+          // "Leser" no longer exists: those people become Observatør (no text editing).
+          const participants = p.participants.map((x) => ((x.access as string) === "leser" ? { ...x, access: "observator" as const } : x));
+          return { ...p, participants, summaries: p.summaries ?? (old ? [old] : []) };
         });
       return { ...s, plans };
     }
@@ -80,13 +82,13 @@ export function liveSession(p: Plan): { startedAt: string; startedBy: { id: stri
   return { startedAt: live[0].startedAt, startedBy: by };
 }
 
-/** Who may start an observation: invited observers and the plan owner. */
-export const canObserveAs = (a: ReturnType<typeof accessOf>) => a === "observator" || a === "owner";
+/** Who may take part in the observation: the owner and everyone invited. */
+export const canObserveAs = (a: ReturnType<typeof accessOf>) => a !== null;
 
-/** Photos and video from the classroom: only the student and the observers. */
+/** Photos and video from the classroom: the student and everyone invited (all can observe). */
 export function canSeeMedia(p: Plan, userId: string): boolean {
   const a = accessOf(p, userId);
-  return a === "owner" || a === "observator";
+  return a !== null;
 }
 
 /** Everyone in the plan can react to and comment on shared notes until it is completed. */
@@ -107,9 +109,10 @@ export function accessOf(p: Plan, userId: string): Access | "owner" | null {
   return p.participants.find((x) => x.userId === userId)?.access ?? null;
 }
 
-/** Every Observatør may add one summary feedback until the plan is completed; the owner may not. */
+/** Every invited person may add one summary feedback until the plan is completed; the owner may not. */
 export function canWriteSummary(p: Plan, userId: string): boolean {
-  return p.phase !== "done" && accessOf(p, userId) === "observator";
+  const a = accessOf(p, userId);
+  return p.phase !== "done" && (a === "observator" || a === "redaktor");
 }
 
 /** Shared summaries in the order they were shared. */

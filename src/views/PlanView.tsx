@@ -199,7 +199,10 @@ function PlanTab({ plan }: { plan: Plan }) {
   const access = accessOf(plan, me.id)!;
   // Editable until the plan is marked as completed (also during and after observation).
   const done = plan.phase === "done";
-  const canEdit = !done && access !== "leser";
+  // Plan text: owner and Redaktør. Marking and commenting: everyone. Approving markings: owner only.
+  const canEdit = !done && (access === "owner" || access === "redaktor");
+  const canAnnotate = !done;
+  const canResolve = !done && access === "owner";
   const annotations = useAnnotations(plan.id);
   const openCount = annotations.filter((a) => !a.outcome).length;
   const [presentIds, setPresentIds] = useState<Set<string> | null>(null);
@@ -217,7 +220,7 @@ function PlanTab({ plan }: { plan: Plan }) {
 
   // Keep the plan list's "open annotations" count in step.
   useEffect(() => {
-    if (canEdit && openCount !== plan.openCount) saveBody(plan.id, plan.body, openCount);
+    if (canAnnotate && openCount !== plan.openCount) saveBody(plan.id, plan.body, openCount);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openCount]);
 
@@ -257,7 +260,7 @@ function PlanTab({ plan }: { plan: Plan }) {
             <div className="plan-doc-head">
               <h3 id="sec-plan">{L.secPlan}</h3>
               <span className="muted small plan-doc-state">
-                {canEdit ? L.liveSaved : L.liveReadOnly}
+                {canEdit ? L.liveSaved : canAnnotate ? L.liveAnnotateOnly : L.liveReadOnly}
               </span>
             </div>
           )}
@@ -273,12 +276,12 @@ function PlanTab({ plan }: { plan: Plan }) {
             <p className="empty">{L.tplWaiting}</p>
           ) : (
           <PlanEditor
-            key={`${me.id}-${canEdit}`}
+            key={`${me.id}-${canEdit}-${canAnnotate}`}
             ref={editorRef}
             planId={plan.id}
             me={me}
             editable={canEdit}
-            canAnnotate={canEdit}
+            canAnnotate={canAnnotate}
             annotations={annotations}
             onMarkClick={(id) => setFocus({ id, from: "text" })}
             onMarksChange={setPresentIds}
@@ -303,8 +306,8 @@ function PlanTab({ plan }: { plan: Plan }) {
             setFocus({ id, from: "card" });
             editorRef.current?.reveal(id);
           }}
-          canComment={canEdit}
-          canResolve={canEdit}
+          canComment={canAnnotate}
+          canResolve={canResolve}
           actions={actions}
         />
       </aside>
